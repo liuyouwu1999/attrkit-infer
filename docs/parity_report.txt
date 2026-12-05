@@ -1,0 +1,22 @@
+# COCO vehicle demo parity（2026-12-05）
+# 模型 yolo26-attr-n（COCO 2017 车辆子集，200 epochs；属性监督：独立分配器 + 全程不衰减的损失权重 + 梯度回传 backbone）
+# 样例 val2017/000000269632.jpg，416，conf 0.25
+# 参考由 make-ref 生成：.pt 模型按引擎 letterbox 预处理 + one2one 头前向。
+# yolo predict 默认走 one2many + NMS 且 letterbox 不同，不能当参考；导出 ONNX 走的是 one2one 头。
+#
+# 运行 A：5090，参考与检查同机，输入 blob 指纹一致 → 严格容差
+#   ultralytics 8.4.225（attrkit 补丁）+ torch 2.15.0+cu132 + onnxruntime 1.32.0
+[leg2 python-vs-ref] input identical to the reference run, strict tolerances
+[leg2 python-vs-ref] matched=5 fails=0 notes=0
+PARITY PASS
+#   同机严格 leg2 另跑 12 张 val 图：12/12 PASS
+#
+# 运行 B：Mac，与参考不同机 → 跨平台容差；leg3 为 C++ onnx_demo
+#   onnxruntime 1.32.0 + onnx_demo
+[leg2 python-vs-ref] input differs from the reference run (JPEG decode / resize across platforms), cross-platform tolerances (conf/attr atol 0.05)
+[leg2 python-vs-ref] matched=5 fails=0 notes=0
+[leg3 cpp-vs-py] matched=5 fails=0 notes=0
+PARITY PASS
+#
+# 判定逻辑反向测试（均按预期）：换错参考 → FAIL；参考 conf 改动 +0.2 → FAIL；
+# 引擎无 JSON 输出 → FAIL（exit 1）；旧版 make-ref 的参考文件 → 报错要求重新生成（exit 1）。
