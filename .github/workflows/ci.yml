@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenCV
+        run: sudo apt-get update && sudo apt-get install -y libopencv-dev
+
+      # ONNX Runtime C++ 头文件与原生库取自官方 NuGet 包（1.32.0，与 parity 报告版本一致）。
+      # 按 CMake 期望的布局 staging：include/*.h + lib/libonnxruntime.so。
+      - name: Install ONNX Runtime 1.32.0 (NuGet)
+        run: |
+          curl -fL --retry 3 -o /tmp/ort.nupkg \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg
+          mkdir -p "$RUNNER_TEMP/ort/include" "$RUNNER_TEMP/ort/lib"
+          unzip -q /tmp/ort.nupkg 'build/native/include/*' 'runtimes/linux-x64/native/libonnxruntime.so' -d /tmp/ort_stage
+          cp /tmp/ort_stage/build/native/include/*.h "$RUNNER_TEMP/ort/include/"
+          cp /tmp/ort_stage/runtimes/linux-x64/native/libonnxruntime.so "$RUNNER_TEMP/ort/lib/"
+          # 库的 SONAME 是 libonnxruntime.so.1，运行时 loader 按 SONAME 查找，补上软链
+          ln -s libonnxruntime.so "$RUNNER_TEMP/ort/lib/libonnxruntime.so.1"
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT="$RUNNER_TEMP/ort"
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Tests
+        run: LD_LIBRARY_PATH="$RUNNER_TEMP/ort/lib:${LD_LIBRARY_PATH:-}" ctest --test-dir build --output-on-failure
+
+      - name: Demo smoke (real model, real decode)
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/ort/lib:${LD_LIBRARY_PATH:-}"
+          out=$(./build/onnx_demo examples/best.onnx examples/labels.txt examples/sample.jpg --ini examples/demo.ini)
+          echo "$out"
+          echo "$out" | grep -q '"value_name": "bus"' || { echo "expected bus detection missing"; exit 1; }

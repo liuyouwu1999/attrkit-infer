@@ -1,0 +1,42 @@
+# 2026-12-07 更新：属性 confidence 语义统一为组内 softmax 概率（0–1，ONNX / TensorRT 两后端一致）。
+# 统一语义后重跑：make-ref + 样例 leg2 PASS；同机严格 leg2 另跑 12 张 val 图 12/12 PASS；
+# leg3（另一平台的 C++ onnx_demo，其 OpenCV 版本与 Python 环境不同）经输入指纹判定走跨平台容差，PASS。
+# leg3 容差现按引擎 stderr 输出的输入 blob 指纹逐例判定（blob_sha1），不再依赖运行者手工判断。
+#
+# 2026-12-07 TRT 后端真机验证（追加）
+# 环境：NVIDIA GPU（Blackwell 架构）+ TensorRT 11.5.0.63 + CUDA 13.3 + OpenCV 5.1
+# 引擎构建：polygraphy convert best.onnx -o best.engine（fp32，约 66 秒）
+# 代码状态：trt_yolo26_attr 已迁移 TRT 10/11 运行时 API（setTensorAddress + enqueueV3）；
+#   同一份源码以 NV_TENSORRT_MAJOR 宏自适应：对 TRT 8 SDK 编译时自动走 enqueueV2 传统路径。
+# 修复：真机对拍暴露引擎默认 letterbox 与 ONNX/py 预处理不一致（padding 取整与缩放上限差异），
+#   对齐前 [57,242] 框 conf 差 0.35；对齐后逐框一致。
+# 结果：样例 5/5 框 matched（box ≤1px、conf/attr 差 <0.0005）→ TRT PARITY PASS
+# 对拍工具：compare_trt.py（引擎 x,y,w,h 与 py_ref x1y1x2y2 自动转换）
+#
+# 2026-12-07 第二个真机点：NVIDIA GPU（Ampere 架构）+ TensorRT 10.16.1.11 + CUDA 12.0 + OpenCV 5.1
+# 同一份源码（TRT 10/11 路径），polygraphy 重建 engine（89 秒），样例 5/5 框 matched
+# （box ≤1px、conf/attr 差 0.0000）→ TRT PARITY PASS
+# 两代显卡（Blackwell / Ampere）× 两个 TRT 版本（11.5 / 10.16）均验证通过。
+#
+# COCO vehicle demo parity（2026-12-05）
+# 模型 yolo26-attr-n（COCO 2017 车辆子集，200 epochs；属性监督：独立分配器 + 全程不衰减的损失权重 + 梯度回传 backbone）
+# 样例 val2017/000000269632.jpg，416，conf 0.25
+# 参考由 make-ref 生成：.pt 模型按引擎 letterbox 预处理 + one2one 头前向。
+# yolo predict 默认走 one2many + NMS 且 letterbox 不同，不能当参考；导出 ONNX 走的是 one2one 头。
+#
+# 运行 A：CUDA GPU，参考与检查同机，输入 blob 指纹一致 → 严格容差
+#   ultralytics 8.4.225（attrkit 补丁）+ torch 2.15.0+cu132 + onnxruntime 1.32.0
+[leg2 python-vs-ref] input identical to the reference run, strict tolerances
+[leg2 python-vs-ref] matched=5 fails=0 notes=0
+PARITY PASS
+#   同机严格 leg2 另跑 12 张 val 图：12/12 PASS
+#
+# 运行 B：另一平台（不同机器），与参考不同机 → 跨平台容差；leg3 为 C++ onnx_demo
+#   onnxruntime 1.32.0 + onnx_demo
+[leg2 python-vs-ref] input differs from the reference run (JPEG decode / resize across platforms), cross-platform tolerances (conf/attr atol 0.05)
+[leg2 python-vs-ref] matched=5 fails=0 notes=0
+[leg3 cpp-vs-py] matched=5 fails=0 notes=0
+PARITY PASS
+#
+# 判定逻辑反向测试（均按预期）：换错参考 → FAIL；参考 conf 改动 +0.2 → FAIL；
+# 引擎无 JSON 输出 → FAIL（exit 1）；旧版 make-ref 的参考文件 → 报错要求重新生成（exit 1）。
