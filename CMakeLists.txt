@@ -77,3 +77,10 @@ target_link_libraries(test_facade_onnx PRIVATE attrkit)
 target_compile_definitions(test_facade_onnx PRIVATE ATTRKIT_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
 target_compile_options(test_facade_onnx PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>)
 add_test(NAME facade_onnx COMMAND test_facade_onnx)
+
+# 门面分割冒烟：未训练 seg attr 固定件，验证 seg 路由/掩码结构/属性解码
+add_executable(test_facade_seg_onnx tests/test_facade_seg_onnx.cpp)
+target_link_libraries(test_facade_seg_onnx PRIVATE attrkit)
+target_compile_definitions(test_facade_seg_onnx PRIVATE ATTRKIT_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+target_compile_options(test_facade_seg_onnx PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>)
+add_test(NAME facade_seg_onnx COMMAND test_facade_seg_onnx)
