@@ -35,6 +35,8 @@ struct Detection {
     int class_id = -1;
     std::string class_name;
     std::vector<AttrItem> attributes;
+    /// 分割模型的逐实例掩码（原图尺寸 CV_8UC1，实例内 0/255）；检测模型为空
+    cv::Mat mask;
 };
 
 struct DetectorOptions {

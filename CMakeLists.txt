@@ -28,6 +28,7 @@ option(ATTRKIT_WITH_TENSORRT "Build TensorRT backend into the attrkit library (n
 add_library(attrkit STATIC
     src/attrkit_detector.cpp
     src/onnx_yolo26_attr.cpp
+    src/onnx_yolo26_seg_attr.cpp
 )
 target_include_directories(attrkit
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS}
