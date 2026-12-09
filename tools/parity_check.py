@@ -183,7 +183,7 @@ def seg_restore_mask(coeff, proto, ph, pw, x1, y1, x2, y2, iw, ih, r, pad_left, 
     iy2 = min(ph, max(1, int(np.ceil(gy2))))
     if ix2 <= ix1 or iy2 <= iy1:
         return None
-    region = proto[:, iy1:iy2, ix1:ix2] @ coeff[:nm]
+    region = np.einsum("khw,k->hw", proto[:, iy1:iy2, ix1:ix2], coeff[:nm])
     region = 1.0 / (1.0 + np.exp(-region))  # sigmoid
 
     rx1 = max(0, int(np.floor(ix1 * iw / pw)))
