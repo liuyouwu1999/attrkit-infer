@@ -53,6 +53,10 @@ endif()
 add_executable(onnx_demo src/main_onnx_demo.cpp)
 target_link_libraries(onnx_demo PRIVATE attrkit)
 
+# 分割属性 CLI（parity leg3 / 冒烟）：门面自动路由 seg 引擎，JSON 含掩码 RLE
+add_executable(seg_demo src/main_seg_demo.cpp)
+target_link_libraries(seg_demo PRIVATE attrkit)
+
 enable_testing()
 # CI 以 Release 构建测试：-UNDEBUG 排在 CMAKE_CXX_FLAGS_RELEASE 的 -DNDEBUG 之后，保持 assert 生效
 # ASAN/桩测试：不需要 onnxruntime，只链接 OpenCV（TensorRT 头用 tests/stubs 手写桩替代）

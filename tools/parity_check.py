@@ -21,6 +21,12 @@
 conf 落在阈值 ±容差内的框允许一侧有一侧没有（阈值边界），记为备注；其余任何不一致都判 FAIL。
 给了 --engine-cmd 而引擎没有输出 JSON 时同样判 FAIL。
 参考文件的框为 [x1, y1, x2, y2]；引擎与 Python 解码的框为 [x, y, w, h]。
+
+seg spike（2026-12-08）扩展：分割属性模型（四路输出 output0/attr_topk/mask_coeff/proto）
+在 make-ref 与两 leg 解码里额外逐实例还原掩码（与 C++ restore_mask 同公式：
+proto 网格框内 sigmoid(Σ coeff×proto) → 双线性上采样 → 同 letterbox 逆映射 → 0.5 阈值），
+以 COCO 无压缩 RLE（列扫描）随 JSON 传递；配对框两侧掩码 IoU 达标才算一致
+（同机 ≥0.98，跨平台 ≥0.95，另按输入指纹自动分级）。
 """
 from __future__ import annotations
 
@@ -58,7 +64,7 @@ def as_reference(items):
     return out
 
 
-def match_sets(ref, got, tag, box_tol=None, conf_tol=1e-3, attr_conf_tol=1e-3):
+def match_sets(ref, got, tag, box_tol=None, conf_tol=1e-3, attr_conf_tol=1e-3, mask_tol=0.98):
     """贪心 IoU 配对（IoU>=0.9）+ 逐框断言。参考框 [x1, y1, x2, y2]，待测框 [x, y, w, h]。
 
     返回 (配对数, 失败列表, 备注列表)：conf 落在阈值 ±conf_tol 内的框允许一侧有一侧没有，
@@ -106,6 +112,11 @@ def match_sets(ref, got, tag, box_tol=None, conf_tol=1e-3, attr_conf_tol=1e-3):
             for x, y in zip(ra, ga)
         ):
             fails.append((tag, f"attributes mismatch: {ra} vs {ga}", None))
+        rm, gm = r.get("mask_rle"), g.get("mask_rle")
+        if rm or gm:
+            miou = mask_iou(rm, gm)
+            if miou < mask_tol:
+                fails.append((tag, f"mask IoU {miou:.4f} < {mask_tol} (box {r['box']})", None))
     for i, g in enumerate(got):
         if i in used:
             continue
@@ -115,6 +126,88 @@ def match_sets(ref, got, tag, box_tol=None, conf_tol=1e-3, attr_conf_tol=1e-3):
         else:
             fails.append((tag, msg, None))
     return len(used), fails, notes
+
+
+def rle_encode(mask_u8, h, w):
+    """COCO 无压缩 RLE（列扫描）：counts 交替为 0 段/1 段长度，首段为 0 的长度。"""
+    import numpy as np
+
+    flat = np.asarray(mask_u8, dtype=np.uint8).reshape(-1, order="F") > 0
+    runs, prev, count = [], 0, 0
+    for v in flat.tolist():
+        if v == prev:
+            count += 1
+        else:
+            runs.append(count)
+            prev = v
+            count = 1
+    runs.append(count)
+    return {"size": [h, w], "counts": runs}
+
+
+def rle_decode(rle):
+    import numpy as np
+
+    h, w = rle["size"]
+    flat = np.zeros(h * w, dtype=np.uint8)
+    pos, val = 0, 0
+    for run in rle["counts"]:
+        if val:
+            flat[pos:pos + run] = 1
+        pos += run
+        val ^= 1
+    return flat.reshape((h, w), order="F")
+
+
+def mask_iou(a_rle, b_rle):
+    if not a_rle or not b_rle or a_rle.get("size") != b_rle.get("size"):
+        return 0.0
+    a = rle_decode(a_rle).astype(bool)
+    b = rle_decode(b_rle).astype(bool)
+    inter = float((a & b).sum())
+    union = float((a | b).sum())
+    return inter / union if union > 0 else 0.0
+
+
+def seg_restore_mask(coeff, proto, ph, pw, x1, y1, x2, y2, iw, ih, r, pad_left, pad_top, ow, oh, box):
+    """与 C++ YOLO26SegAttrProcessor::restore_mask 逐行同公式的掩码还原。"""
+    import cv2
+    import numpy as np
+
+    nm = len(coeff)
+    gx1, gy1 = x1 * pw / iw, y1 * ph / ih
+    gx2, gy2 = x2 * pw / iw, y2 * ph / ih
+    ix1 = max(0, int(np.floor(gx1)))
+    iy1 = max(0, int(np.floor(gy1)))
+    ix2 = min(pw, max(1, int(np.ceil(gx2))))
+    iy2 = min(ph, max(1, int(np.ceil(gy2))))
+    if ix2 <= ix1 or iy2 <= iy1:
+        return None
+    region = proto[:, iy1:iy2, ix1:ix2] @ coeff[:nm]
+    region = 1.0 / (1.0 + np.exp(-region))  # sigmoid
+
+    rx1 = max(0, int(np.floor(ix1 * iw / pw)))
+    ry1 = max(0, int(np.floor(iy1 * ih / ph)))
+    rx2 = min(iw, max(rx1 + 1, int(np.ceil(ix2 * iw / pw))))
+    ry2 = min(ih, max(ry1 + 1, int(np.ceil(iy2 * ih / ph))))
+    input_mask = np.zeros((ih, iw), dtype=np.float32)
+    if rx2 > rx1 and ry2 > ry1:
+        resized = cv2.resize(region.astype(np.float32), (rx2 - rx1, ry2 - ry1),
+                             interpolation=cv2.INTER_LINEAR)
+        input_mask[ry1:ry2, rx1:rx2] = resized
+
+    vw = min(int(round(ow * r)), iw - pad_left)
+    vh = min(int(round(oh * r)), ih - pad_top)
+    orig_mask = np.zeros((oh, ow), dtype=np.float32)
+    if vw > 0 and vh > 0:
+        orig_mask = cv2.resize(input_mask[pad_top:pad_top + vh, pad_left:pad_left + vw],
+                               (ow, oh), interpolation=cv2.INTER_LINEAR)
+
+    out = np.zeros((oh, ow), dtype=np.uint8)
+    x0, y0, bw, bh = box
+    sub = (orig_mask[max(0, y0):y0 + bh, max(0, x0):x0 + bw] > 0.5)
+    out[max(0, y0):y0 + bh, max(0, x0):x0 + bw][sub] = 255
+    return out
 
 
 def letterbox(img_path, size):
@@ -132,7 +225,7 @@ def letterbox(img_path, size):
     dw, dh = iw - new_w, ih - new_h
     # 与 C++ preprocess 完全一致的取整（±0.1 偏移的对称舍入）
     meta = {
-        "r": r, "ow": ow, "oh": oh,
+        "r": r, "ow": ow, "oh": oh, "iw": iw, "ih": ih,
         "pad_left": int(round(dw / 2.0 - 0.1)), "pad_right": int(round(dw / 2.0 + 0.1)),
         "pad_top": int(round(dh / 2.0 - 0.1)), "pad_bottom": int(round(dh / 2.0 + 0.1)),
     }
@@ -143,10 +236,11 @@ def letterbox(img_path, size):
     return blob, meta
 
 
-def decode(rows, attr_rows, meta, values=None):
+def decode(rows, attr_rows, meta, values=None, coeff_rows=None, proto=None):
     """end2end 行 → 像素框 [x, y, w, h]：逆映射 + 整数化 + 钳位与 C++ 一致；conf < 0.25 的行丢弃。
 
     输出布局见 attrkit-train docs/export-format.md（end2end: output0 [1,300,6] + attr_topk [1,300,Dc]）。
+    seg 模型另给 coeff_rows [N, nm] 与 proto [nm, ph, pw]：逐实例还原掩码并 RLE 编码进条目。
     """
     results = []
     r, pad_left, pad_top = meta["r"], meta["pad_left"], meta["pad_top"]
@@ -180,6 +274,13 @@ def decode(rows, attr_rows, meta, values=None):
             item["attributes"] = [{"name": name, "value": best,
                                    "value_name": vals[best],
                                    "confidence": round(prob, 4)}]
+        if coeff_rows is not None and proto is not None and i < coeff_rows.shape[0]:
+            ph, pw = proto.shape[1], proto.shape[2]
+            m = seg_restore_mask(coeff_rows[i], proto, ph, pw,
+                                 x1, y1, x2, y2, meta["iw"], meta["ih"],
+                                 r, pad_left, pad_top, ow, oh, item["box"])
+            if m is not None:
+                item["mask_rle"] = rle_encode(m, oh, ow)
         results.append(item)
     return results
 
@@ -197,9 +298,16 @@ def cmd_make_ref(args):
     blob, meta = letterbox(args.img, args.imgsz)
     with torch.no_grad():
         y, preds = model(torch.from_numpy(blob))
-    attr = preds["one2one"].get("attr_topk")
+    o2o = preds["one2one"] if "one2one" in preds else preds
+    attr = o2o.get("attr_topk")
     attr_rows = attr[0].cpu().numpy() if attr is not None else None
-    detections = as_reference(decode(y[0].cpu().numpy(), attr_rows, meta, args.values))
+    coeff = o2o.get("mask_coeff_topk")
+    coeff_rows = coeff[0].cpu().numpy() if coeff is not None else None
+    proto = o2o.get("proto")
+    if proto is not None:
+        proto = (proto[0] if isinstance(proto, tuple) else proto)[0].cpu().numpy()
+    detections = as_reference(decode(y[0].cpu().numpy(), attr_rows, meta, args.values,
+                                     coeff_rows=coeff_rows, proto=proto))
     for d in detections:
         d["class_name"] = names.get(d["class_id"], str(d["class_id"]))
     ref = {"blob_sha1": hashlib.sha1(blob.tobytes()).hexdigest(), "imgsz": args.imgsz,
@@ -223,11 +331,18 @@ def onnx_python_decode(args, blob=None, meta=None):
     outs = session.run(None, {inp.name: blob})
     main = outs[0]
     rows = main[0] if main.shape[0] == 1 else main
-    attr_rows = None
+    attr_rows = coeff_rows = None
+    proto = None
     for name, o in zip([o.name for o in session.get_outputs()], outs):
+        row = o[0] if o.shape[0] == 1 else o
         if "attr" in name:
-            attr_rows = o[0] if o.shape[0] == 1 else o
-    return decode(rows, attr_rows, meta, args.values)
+            attr_rows = row
+        elif "coeff" in name:
+            coeff_rows = row
+        elif "proto" in name:
+            proto = row
+    return decode(rows, attr_rows, meta, args.values,
+                  coeff_rows=coeff_rows, proto=proto)
 
 
 def report(tag, pairs, fails, notes):
@@ -256,7 +371,8 @@ def cmd_check(args):
               "across platforms), cross-platform tolerances (conf/attr atol 0.05)")
     py = onnx_python_decode(args, blob, meta)
     pairs, fails, notes = match_sets(ref["detections"], py, "leg2 python-vs-ref",
-                                     box_tol=1.0, conf_tol=conf_tol, attr_conf_tol=conf_tol)
+                                     box_tol=1.0, conf_tol=conf_tol, attr_conf_tol=conf_tol,
+                                     mask_tol=0.95 if cross_platform else 0.98)
     report("leg2 python-vs-ref", pairs, fails, notes)
     all_fails = list(fails)
 
@@ -287,7 +403,8 @@ def cmd_check(args):
             box_tol = 1.0 if cross_platform else None
             pairs, fails, notes = match_sets(as_reference(py), cpp_json, "leg3 cpp-vs-py",
                                              box_tol=box_tol, conf_tol=leg3_conf_tol,
-                                             attr_conf_tol=leg3_conf_tol)
+                                             attr_conf_tol=leg3_conf_tol,
+                                             mask_tol=0.95 if cross_platform else 0.98)
             report("leg3 cpp-vs-py", pairs, fails, notes)
             all_fails.extend(fails)
 
