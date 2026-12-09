@@ -15,8 +15,6 @@
 #include <string>
 #include <vector>
 
-using namespace attrkit;
-
 namespace {
 
 std::vector<int64_t> rle_encode(const cv::Mat& mask) {

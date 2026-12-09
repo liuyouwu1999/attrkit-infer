@@ -1,5 +1,6 @@
-// seg_demo：attrkit::Detector 门面的分割属性推理 CLI（parity leg3 / 冒烟用）。
-// 用法：seg_demo <model.onnx|engine> <labels.txt> <image.jpg> [--ini path] [--conf t]
+// seg_demo：attrkit::Detector 门面的分割属性推理 CLI（parity leg3 / 耗时测量用）。
+// 用法：seg_demo <model.onnx|engine> <labels.txt> <image.jpg> [--ini path] [--conf t] [--repeat N]
+// --repeat N>1 时在 stderr 打印平均单帧耗时（含预处理与解码的整条流水线）。
 // stdout 输出 JSON 数组（box [x,y,w,h] / confidence / class_id / class_name /
 // attributes / mask_rle），掩码为原图尺寸的 COCO 无压缩 RLE（列扫描）。
 // 引擎把输入 blob 指纹打到 stderr（parity leg3 据此分级容差）。
@@ -52,12 +53,18 @@ int main(int argc, char** argv) {
     const std::string image = argv[3];
     std::string ini;
     float conf = 0.25f;
-    for (int i = 4; i + 1 < argc; i += 2) {
+    int repeat = 1;
+    for (int i = 4; i < argc; i += 2) {
         const std::string flag = argv[i];
+        if (i + 1 >= argc) {
+            break;
+        }
         if (flag == "--ini") {
             ini = argv[i + 1];
         } else if (flag == "--conf") {
             conf = std::stof(argv[i + 1]);
+        } else if (flag == "--repeat") {
+            repeat = std::stoi(argv[i + 1]);
         }
     }
 
@@ -74,7 +81,16 @@ int main(int argc, char** argv) {
         std::cerr << "failed to read image: " << image << "\n";
         return 2;
     }
-    const std::vector<Detection> dets = detector.detect(frame);
+    std::vector<Detection> dets = detector.detect(frame);
+    if (repeat > 1) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < repeat; ++i) {
+            dets = detector.detect(frame);
+        }
+        const double wall = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count() / repeat;
+        std::cerr << "profile_avg_ms: wall " << wall << std::endl;
+    }
 
     std::cout << "[";
     bool first = true;

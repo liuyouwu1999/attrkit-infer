@@ -46,10 +46,11 @@ if(ATTRKIT_WITH_TENSORRT)
     target_sources(attrkit PRIVATE src/trt_yolo26_attr.cpp src/trt_yolo26_seg_attr.cpp)
     target_include_directories(attrkit PRIVATE ${TENSORRT_INCLUDE_DIR})
     target_link_libraries(attrkit PRIVATE ${TENSORRT_LIB})
-    # TRT 源码包含 <cuda_runtime.h>；CUDA 头随 CUDAToolkit 提供
+    # TRT 源码包含 <cuda_runtime.h>；CUDA 头与 cudart 随 CUDAToolkit 提供
     find_package(CUDAToolkit QUIET)
     if(CUDAToolkit_FOUND)
         target_include_directories(attrkit PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+        target_link_libraries(attrkit PRIVATE CUDA::cudart)
     endif()
     add_executable(trt_engine_demo src/trt_engine_demo.cpp)
     target_link_libraries(trt_engine_demo PRIVATE attrkit)
