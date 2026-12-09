@@ -270,15 +270,15 @@ cv::Mat YOLO26SegAttrProcessor::restore_mask(const float* coeff, int nm,
         return cv::Mat();
     }
 
-    // proto 网格掩码（仅框内）：m = sigmoid(Σ coeff × proto)
+    // proto 网格掩码（仅框内）：m = sigmoid(Σ coeff × proto)，布局 [nm][ph][pw] 行主序
     cv::Mat region(iy2 - iy1, ix2 - ix1, CV_32FC1);
     for (int gy = iy1; gy < iy2; ++gy) {
         float* dst = region.ptr<float>(gy - iy1);
-        const float* prow = proto + static_cast<size_t>(gy) * pw;
+        const size_t row_base = static_cast<size_t>(gy) * pw;
         for (int gx = ix1; gx < ix2; ++gx) {
             float acc = 0.0f;
             for (int k = 0; k < nm; ++k) {
-                acc += coeff[k] * prow[static_cast<size_t>(k) * pw + gx];
+                acc += coeff[k] * proto[static_cast<size_t>(k) * ph * pw + row_base + gx];
             }
             dst[gx - ix1] = sigmoidf(acc);
         }
