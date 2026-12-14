@@ -46,6 +46,13 @@ if(ATTRKIT_WITH_TENSORRT)
     target_sources(attrkit PRIVATE src/trt_yolo26_attr.cpp src/trt_yolo26_seg_attr.cpp)
     target_include_directories(attrkit PRIVATE ${TENSORRT_INCLUDE_DIR})
     target_link_libraries(attrkit PRIVATE ${TENSORRT_LIB})
+    # pip tensorrt_libs 只带带版本号的 .so.10，find_library 匹配不到，直接 glob
+    get_filename_component(_trt_lib_dir "${TENSORRT_LIB}" DIRECTORY)
+    file(GLOB _trt_plugin_lib "${_trt_lib_dir}/libnvinfer_plugin.so*")
+    if(_trt_plugin_lib)
+        list(GET _trt_plugin_lib 0 TENSORRT_PLUGIN_LIB)
+        target_link_libraries(attrkit PRIVATE ${TENSORRT_PLUGIN_LIB})
+    endif()
     # TRT 源码包含 <cuda_runtime.h>；CUDA 头与 cudart 随 CUDAToolkit 提供
     find_package(CUDAToolkit QUIET)
     if(CUDAToolkit_FOUND)
